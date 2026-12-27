@@ -171,6 +171,29 @@ class PackagePublicationTests(unittest.TestCase):
         self.assertEqual(types, ["ecdsa-sha2-nistp256", "ssh-ed25519", "ssh-rsa"])
         self.assertTrue(all(line.startswith("aur.archlinux.org ") for line in release.AUR_HOST_KEYS))
 
+    def test_aur_login_must_list_the_package(self):
+        for listed, accepted in ((" bivrost-bin\n other-bin", True), (" bivrost-bin-git", False), ("", False)):
+            with (
+                self.subTest(listed=listed),
+                patch.dict("release.os.environ", {"AUR_KEY": "key"}),
+                patch("release.command", return_value=listed) as command,
+            ):
+                if accepted:
+                    release.check_aur()
+                else:
+                    with self.assertRaisesRegex(ValueError, "does not maintain bivrost-bin"):
+                        release.check_aur()
+                self.assertEqual(command.call_args.args[-2:], ("aur@aur.archlinux.org", "list-repos"))
+
+    def test_rejected_aur_login_is_an_error(self):
+        rejected = subprocess.CalledProcessError(255, "ssh")
+        with (
+            patch.dict("release.os.environ", {"AUR_KEY": "key"}),
+            patch("release.command", side_effect=rejected),
+        ):
+            with self.assertRaises(subprocess.CalledProcessError):
+                release.check_aur()
+
 
 if __name__ == "__main__":
     unittest.main()

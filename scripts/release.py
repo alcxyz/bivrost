@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -15,7 +16,9 @@ import time
 REPOSITORY = "alcxyz/bivrost"
 TAP_REPOSITORY = "alcxyz/homebrew-tap"
 CASK = Path("dist/homebrew/Casks/bivrost.rb")
-AUR_URL = "ssh://aur@aur.archlinux.org/bivrost-bin.git"
+AUR_HOST = "aur@aur.archlinux.org"
+AUR_PACKAGE = "bivrost-bin"
+AUR_URL = f"ssh://{AUR_HOST}/{AUR_PACKAGE}.git"
 PKGBUILD = Path("dist/aur/bivrost-bin.pkgbuild")
 SRCINFO = Path("dist/aur/bivrost-bin.srcinfo")
 # The AUR host keys, matching the fingerprints published on https://aur.archlinux.org/.
@@ -201,16 +204,29 @@ def publish_cask(cask, tag):
                    input=json.dumps(body), text=True, stdout=subprocess.DEVNULL, check=True)
 
 
+def aur_ssh(tmp):
+    """Write the AUR key and host keys to tmp and return the ssh command that uses them."""
+    key = Path(tmp) / "aur_key"
+    with os.fdopen(os.open(key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as handle:
+        handle.write(os.environ["AUR_KEY"].strip() + "\n")
+    known_hosts = Path(tmp) / "known_hosts"
+    known_hosts.write_text("".join(line + "\n" for line in AUR_HOST_KEYS))
+    return ["ssh", "-i", str(key), "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
+            "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={known_hosts}",
+            "-F", "/dev/null"]
+
+
+def check_aur():
+    """Log in to the AUR and require write access to the package."""
+    with tempfile.TemporaryDirectory() as tmp:
+        repositories = command(*aur_ssh(tmp), AUR_HOST, "list-repos")
+    if AUR_PACKAGE not in repositories.split():
+        raise ValueError(f"the AUR account does not maintain {AUR_PACKAGE}")
+
+
 def publish_aur(pkgbuild, srcinfo, tag):
     with tempfile.TemporaryDirectory() as tmp:
-        key = Path(tmp) / "aur_key"
-        with os.fdopen(os.open(key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as handle:
-            handle.write(os.environ["AUR_KEY"].strip() + "\n")
-        known_hosts = Path(tmp) / "known_hosts"
-        known_hosts.write_text("".join(line + "\n" for line in AUR_HOST_KEYS))
-        ssh = (f"ssh -i {key} -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes "
-               f"-o UserKnownHostsFile={known_hosts} -F /dev/null")
-        env = dict(os.environ, GIT_SSH_COMMAND=ssh)
+        env = dict(os.environ, GIT_SSH_COMMAND=shlex.join(aur_ssh(tmp)))
         checkout = Path(tmp) / "aur"
         subprocess.run(["git", "clone", "--quiet", AUR_URL, str(checkout)], env=env, check=True)
         (checkout / "PKGBUILD").write_text(pkgbuild)
@@ -272,7 +288,9 @@ if __name__ == "__main__":
             packages()
         elif sys.argv[1:] == ["check-version"]:
             print(version())
+        elif sys.argv[1:] == ["check-aur"]:
+            check_aur()
         else:
-            raise ValueError("usage: release.py check-version|prepare|publish|packages")
+            raise ValueError("usage: release.py check-version|check-aur|prepare|publish|packages")
     except (ValueError, subprocess.CalledProcessError, OSError) as error:
         sys.exit(str(error))

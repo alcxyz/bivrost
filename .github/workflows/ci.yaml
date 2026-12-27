@@ -94,13 +94,9 @@ jobs:
           owner: alcxyz
           repositories: homebrew-tap
           permission-contents: write
-      # Check the AUR key before tagging, so a missing or malformed key stops the release before the tag exists.
-      - name: Check AUR key
-        run: |
-          key="$(mktemp)"
-          trap 'rm -f "$key"' EXIT
-          printf '%s\n' "$AUR_KEY" > "$key"
-          ssh-keygen -y -f "$key" > /dev/null
+      # Log in before tagging, so a key that is missing, malformed or rejected stops the release before the tag exists.
+      - name: Check AUR login
+        run: python3 scripts/release.py check-aur
         env:
           AUR_KEY: ${{ secrets.AUR_KEY }}
       - name: Resolve version and tag
